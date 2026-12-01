@@ -17,6 +17,7 @@ import com.google.common.collect.ImmutableMap;
 import com.google.inject.Inject;
 import io.airlift.log.Logger;
 import io.trino.plugin.base.ssl.SslUtils;
+import io.trino.spi.classloader.ThreadContextClassLoader;
 import io.trino.spi.security.AccessDeniedException;
 
 import javax.naming.AuthenticationException;
@@ -103,11 +104,17 @@ public class JdkLdapClient
     // The SSLContext is consumed by LdapSslSocketFactory.getDefault(), which JNDI invokes on this thread
     // whenever it opens an LDAP connection (context creation, and referral chasing during a search). Keep
     // it bound for the whole operation so every connection JNDI opens can see it.
+    // JNDI loads the factory by name with the thread context class loader. That class loader may have its
+    // own copy of LdapSslSocketFactory, which has no SSLContext bound. For example, a group provider is
+    // called with the server class loader as the context class loader. Use the class loader of this copy,
+    // so JNDI loads the class the SSLContext is bound to.
     private <T> T withSslContext(ScopedValue.CallableOp<T, NamingException> operation)
             throws NamingException
     {
         if (sslContext.isPresent()) {
-            return LdapSslSocketFactory.callWithSslContext(sslContext.get(), operation);
+            try (ThreadContextClassLoader _ = new ThreadContextClassLoader(LdapSslSocketFactory.class.getClassLoader())) {
+                return LdapSslSocketFactory.callWithSslContext(sslContext.get(), operation);
+            }
         }
         return operation.call();
     }
