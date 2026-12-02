@@ -1,0 +1,78 @@
+# Temporary check for the LDAPS fix in the LDAP group provider (trinodb/trino#25527).
+# It exists only on this branch of the fork and is deleted after it has run.
+name: ldaps-fix-check
+
+on:
+  push:
+    branches:
+      - ci-check-ldaps-group-provider
+
+permissions:
+  contents: read
+
+env:
+  MAVEN_ARGS: "-B --no-transfer-progress"
+  INSTALL_ARGS: "-pl lib/trino-plugin-toolkit -am -DskipTests -Dair.check.skip-all"
+  TEST_ARGS: "-pl lib/trino-plugin-toolkit -Dtest=TestJdkLdapClient -Dair.check.skip-all"
+
+jobs:
+  airstyle-diff:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: corretto
+          java-version: "25"
+          cache: maven
+      - name: Show the changes airstyle:format makes
+        run: |
+          ./mvnw -pl lib/trino-plugin-toolkit airstyle:format
+          echo "----- BEGIN AIRSTYLE DIFF -----"
+          git diff --no-color -- lib/trino-plugin-toolkit
+          echo "----- END AIRSTYLE DIFF -----"
+
+  with-fix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: corretto
+          java-version: "25"
+          cache: maven
+      - name: Build the changed module and its dependencies
+        run: ./mvnw install $INSTALL_ARGS
+      - name: TestJdkLdapClient passes with the fix
+        run: ./mvnw test $TEST_ARGS
+      - name: Static checks of the changed module
+        run: ./mvnw -pl lib/trino-plugin-toolkit -am verify -DskipTests
+      - name: Airstyle formatting check
+        run: ./mvnw -pl lib/trino-plugin-toolkit airstyle:check
+
+  without-fix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+      - uses: actions/setup-java@v4
+        with:
+          distribution: corretto
+          java-version: "25"
+          cache: maven
+      - name: Build the dependencies of the changed module
+        run: ./mvnw install $INSTALL_ARGS
+      - name: TestJdkLdapClient fails with "SSLContext was not set" when the fix is reverted
+        run: |
+          file=lib/trino-plugin-toolkit/src/main/java/io/trino/plugin/base/ldap/JdkLdapClient.java
+          git show HEAD~2:"$file" > "$file"
+          git diff --stat
+          if ./mvnw test $TEST_ARGS; then
+            echo "::error::TestJdkLdapClient passed without the fix"
+            exit 1
+          fi
+          grep -rl "SSLContext was not set" lib/trino-plugin-toolkit/target/surefire-reports/
